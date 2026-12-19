@@ -1,0 +1,6 @@
+{
+  "name": "Simulasi 3D Panggung NAFS — TBJT Solo",
+  "description": "Diorama 3D interaktif tata panggung, blocking aktor, light plot TBJT Arena, editor set, dan simulasi muatan bak L300 untuk pementasan NAFS karya Arief Brojol.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
