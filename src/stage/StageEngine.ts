@@ -106,6 +106,7 @@ export class StageEngine {
   private onSnapshot: (snap: StageEngineSnapshot) => void;
   private onToast: (msg: string, isErr?: boolean) => void;
   private onInspect: (item: EditableItemSnapshot | null) => void;
+  private onStateChange?: (state: SerializedStageState) => void;
 
   private isSoftwareGl = false;
   private renderer!: THREE.WebGLRenderer;
@@ -200,6 +201,7 @@ export class StageEngine {
   private truckGate = 0;
   private undoStack: string[] = [];
   private isRestoring = false;
+  private readOnly = true;
   private webglError: string | null = null;
   private toggles: VisualToggles = {
     actorLabels: true,
@@ -256,6 +258,7 @@ export class StageEngine {
       onSnapshot: (snap: StageEngineSnapshot) => void;
       onToast: (msg: string, isErr?: boolean) => void;
       onInspect: (item: EditableItemSnapshot | null) => void;
+      onStateChange?: (state: SerializedStageState) => void;
     },
   ) {
     this.container = container;
@@ -263,6 +266,7 @@ export class StageEngine {
     this.onSnapshot = callbacks.onSnapshot;
     this.onToast = callbacks.onToast;
     this.onInspect = callbacks.onInspect;
+    this.onStateChange = callbacks.onStateChange;
 
     try {
       this.init();
@@ -2158,7 +2162,7 @@ export class StageEngine {
       this.setTruckCamera('iso');
     } else {
       this.applyAct(this.act, false);
-      if (mode === 'edit' && !this.selectedId && this.editableItems.length > 0) {
+      if (!this.readOnly && mode === 'edit' && !this.selectedId && this.editableItems.length > 0) {
         this.selectItem('sofa', false);
       }
       if (mode === 'edit') this.onInspect(null);
@@ -2170,6 +2174,10 @@ export class StageEngine {
   }
 
   public setD0Layout(layout: D0Layout, notify = true) {
+    if (this.readOnly) {
+      this.onToast('Mode lihat saja. Login admin untuk mengubah tata letak.');
+      return;
+    }
     this.pushUndo();
     this.applyD0Layout(layout, notify);
     this.saveStateNow(false);
@@ -2196,6 +2204,10 @@ export class StageEngine {
   }
 
   public setPainting(id: PaintingId) {
+    if (this.readOnly) {
+      this.onToast('Mode lihat saja. Login admin untuk mengganti lukisan.');
+      return;
+    }
     this.paintingId = id;
     drawJeparaPaintingCanvas(this.paintingCanvas, id);
     this.paintingTexture.needsUpdate = true;
@@ -2320,7 +2332,30 @@ export class StageEngine {
     this.emitSnapshot();
   }
 
+  public setReadOnly(readOnly: boolean) {
+    this.readOnly = readOnly;
+    if (readOnly) {
+      this.isDraggingObj = false;
+      this.updateSelectBox();
+      this.requestRender();
+    }
+  }
+
+  public getSerializedState(): SerializedStageState {
+    return this.serializeState();
+  }
+
+  public applyExternalState(data: SerializedStageState) {
+    this.restoreStateObject(data);
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(this.serializeState()));
+    } catch {
+      // ignore local cache write failures
+    }
+  }
+
   public updateSelectedMeta(patch: { name?: string; desc?: string }) {
+    if (this.readOnly) return;
     const it = this.getItem(this.selectedId);
     if (!it) return;
     if (typeof patch.name === 'string') it.name = patch.name;
@@ -2336,6 +2371,7 @@ export class StageEngine {
     rotDeg?: number;
     scale?: number;
   }) {
+    if (this.readOnly) return;
     const it = this.getItem(this.selectedId);
     if (!it) return;
     this.pushUndo();
@@ -2355,6 +2391,7 @@ export class StageEngine {
   }
 
   public snapSelectedToFloor() {
+    if (this.readOnly) return;
     const it = this.getItem(this.selectedId);
     if (!it || it.lockedPos) return;
     this.pushUndo();
@@ -2366,6 +2403,7 @@ export class StageEngine {
   }
 
   public updateSelectedColor(hex: string) {
+    if (this.readOnly) return;
     const it = this.getItem(this.selectedId);
     if (!it) return;
     this.applyItemColor(it, hex);
@@ -2375,6 +2413,7 @@ export class StageEngine {
   }
 
   public resetSelectedColor() {
+    if (this.readOnly) return;
     const it = this.getItem(this.selectedId);
     if (!it) return;
     this.applyItemColor(it, it.defaultColor);
@@ -2384,6 +2423,7 @@ export class StageEngine {
   }
 
   public toggleSelectedVisibility() {
+    if (this.readOnly) return;
     const it = this.getItem(this.selectedId);
     if (!it) return;
     this.pushUndo();
@@ -2395,6 +2435,7 @@ export class StageEngine {
   }
 
   public duplicateSelected() {
+    if (this.readOnly) return;
     const it = this.getItem(this.selectedId);
     if (!it) return;
     this.pushUndo();
@@ -2429,6 +2470,7 @@ export class StageEngine {
   }
 
   public deleteSelected() {
+    if (this.readOnly) return;
     const it = this.getItem(this.selectedId);
     if (!it) return;
     this.pushUndo();
@@ -2449,6 +2491,7 @@ export class StageEngine {
   }
 
   public addCustomObject(kind: CustomKind) {
+    if (this.readOnly) return;
     this.pushUndo();
     const built = buildCustomObjectMesh(kind, '#d97706', this.sharedMats);
     built.group.position.set(0, 0.1, -0.2);
@@ -2472,6 +2515,7 @@ export class StageEngine {
   }
 
   public updateWallColors(patch: Partial<WallColors>) {
+    if (this.readOnly) return;
     this.wallColors = { ...this.wallColors, ...patch };
     this.applyWallColors();
     this.saveStateNow(false);
@@ -2480,6 +2524,7 @@ export class StageEngine {
   }
 
   public undo() {
+    if (this.readOnly) return;
     if (this.undoStack.length === 0) {
       this.onToast('Belum ada langkah untuk di-undo.');
       return;
@@ -2497,11 +2542,15 @@ export class StageEngine {
   }
 
   public saveStateNow(notify = true) {
+    const serialized = this.serializeState();
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(this.serializeState()));
-      if (notify) this.onToast('Perubahan disimpan otomatis.');
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(serialized));
+      if (notify) this.onToast('Perubahan disimpan.');
     } catch {
       if (notify) this.onToast('Gagal menyimpan ke penyimpanan lokal.', true);
+    }
+    if (!this.isRestoring && !this.readOnly) {
+      this.onStateChange?.(serialized);
     }
   }
 
@@ -2510,6 +2559,10 @@ export class StageEngine {
   }
 
   public importJsonString(raw: string): boolean {
+    if (this.readOnly) {
+      this.onToast('Mode lihat saja. Login admin untuk mengimpor JSON.', true);
+      return false;
+    }
     try {
       const parsed = validateSerializedState(JSON.parse(raw));
       if (!parsed) {
@@ -2528,6 +2581,7 @@ export class StageEngine {
   }
 
   public resetAllToDefault() {
+    if (this.readOnly) return;
     try {
       window.localStorage.removeItem(STORAGE_KEY);
     } catch {
@@ -2559,6 +2613,7 @@ export class StageEngine {
     this.updateSelectBox();
     this.requestRender();
     this.emitSnapshot();
+    this.onStateChange?.(this.serializeState());
     this.onToast('Panggung direset ke default (D0 Serong 45°).');
   }
 
@@ -2605,7 +2660,7 @@ export class StageEngine {
   private updateSelectBox() {
     if (!this.selectedBoxHelper) return;
     const item = this.getItem(this.selectedId);
-    if (item && item.obj.visible && this.mode !== 'truck') {
+    if (item && item.obj.visible && this.mode !== 'truck' && !(this.mode === 'edit' && this.readOnly)) {
       this.selectedBoxHelper.box.setFromObject(item.obj);
       this.selectedBoxHelper.visible = true;
     } else {
@@ -2687,6 +2742,13 @@ export class StageEngine {
       this.applyD0Layout(data.d0Layout, false);
       this.removeCustomObjectsFromScene();
       data.customObjects.forEach((co) => {
+        const m = /^custom_(\d+)$/.exec(co.id);
+        if (m) {
+          const n = Number(m[1]);
+          if (Number.isFinite(n) && n >= this.customCounter) {
+            this.customCounter = n + 1;
+          }
+        }
         const built = buildCustomObjectMesh(co.kind, co.color, this.sharedMats);
         built.group.position.set(co.x, co.y, co.z);
         built.group.rotation.y = co.rotY;
@@ -2845,7 +2907,7 @@ export class StageEngine {
       }
       this.pointerDownInfo = { x: ev.clientX, y: ev.clientY, time: Date.now() };
       this.isDraggingObj = false;
-      if (this.mode === 'edit' && this.dragMode) {
+      if (!this.readOnly && this.mode === 'edit' && this.dragMode) {
         const hit = this.pickEditable(ev);
         if (hit && !hit.lockedPos) {
           this.pushUndo();

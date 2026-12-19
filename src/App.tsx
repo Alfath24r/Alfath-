@@ -1,15 +1,26 @@
+import { onAuthStateChanged, type User } from 'firebase/auth';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { BottomDock } from './components/BottomDock';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { InspectorCard } from './components/InspectorCard';
 import { JsonModal, ResetModal } from './components/Modals';
-import { SidePanel } from './components/SidePanel';
+import { SidePanel, type SyncStatus } from './components/SidePanel';
 import { TopBar } from './components/TopBar';
+import { auth, signInWithGoogle, signOutUser, testConnection } from './firebase';
+import {
+  checkIsAdmin,
+  computeStageHash,
+  isQuotaExceededError,
+  saveStageStateToCloud,
+  subscribeStageState,
+} from './stage/cloudSync';
 import { WALL_DEFAULTS } from './stage/data';
 import { StageEngine } from './stage/StageEngine';
 import type {
   ActKey,
   AppMode,
   EditableItemSnapshot,
+  SerializedStageState,
   StageEngineSnapshot,
 } from './stage/types';
 
@@ -46,11 +57,19 @@ const INITIAL_SNAPSHOT: StageEngineSnapshot = {
   webglError: null,
 };
 
-export default function App() {
+function StageApp() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const labelsRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<StageEngine | null>(null);
   const toastTimerRef = useRef<number>(0);
+
+  // Cloud sync refs (prevent write loops, no-op writes, and stale closures)
+  const authUserRef = useRef<User | null>(null);
+  const isAdminRef = useRef<boolean>(false);
+  const cloudReadyRef = useRef<boolean>(false);
+  const hasCloudDocRef = useRef<boolean>(false);
+  const lastSyncedHashRef = useRef<string | null>(null);
+  const saveTimerRef = useRef<number>(0);
 
   const [snapshot, setSnapshot] = useState<StageEngineSnapshot>(INITIAL_SNAPSHOT);
   const [ready, setReady] = useState(false);
@@ -62,12 +81,84 @@ export default function App() {
   const [jsonDraft, setJsonDraft] = useState('');
   const [resetModalOpen, setResetModalOpen] = useState(false);
 
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [authLoading, setAuthLoading] = useState(true);
+  const [hasCloudDoc, setHasCloudDoc] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('connecting');
+  const [lastSyncMs, setLastSyncMs] = useState<number | null>(null);
+  const [syncErrorMsg, setSyncErrorMsg] = useState<string | null>(null);
+
   const showToast = useCallback((msg: string, isErr = false) => {
     window.clearTimeout(toastTimerRef.current);
     setToast({ msg, isErr });
-    toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 3000);
   }, []);
 
+  const flushCloudSave = useCallback(
+    async (state: SerializedStageState, notifySuccess = false) => {
+      const user = authUserRef.current;
+      if (!isAdminRef.current || !user || !cloudReadyRef.current) {
+        return;
+      }
+      const nextHash = computeStageHash(state);
+      if (hasCloudDocRef.current && nextHash === lastSyncedHashRef.current) {
+        setSyncStatus('synced');
+        if (notifySuccess) showToast('Semua perubahan sudah tersinkron di cloud.');
+        return;
+      }
+
+      setSyncStatus('saving');
+      setSyncErrorMsg(null);
+      try {
+        const savedHash = await saveStageStateToCloud(
+          state,
+          user,
+          hasCloudDocRef.current,
+        );
+        hasCloudDocRef.current = true;
+        lastSyncedHashRef.current = savedHash;
+        setHasCloudDoc(true);
+        setSyncStatus('synced');
+        setLastSyncMs(Date.now());
+        if (notifySuccess) showToast('Tata letak tersimpan & tersinkron ke semua perangkat.');
+      } catch (err) {
+        setSyncStatus('error');
+        if (isQuotaExceededError(err)) {
+          const msg =
+            'Kuota harian database sementara penuh. Coba lagi nanti setelah reset harian.';
+          setSyncErrorMsg(msg);
+          showToast(msg, true);
+        } else {
+          const msg = 'Gagal menyimpan ke cloud. Pastikan akun admin & koneksi stabil.';
+          setSyncErrorMsg(msg);
+          showToast(msg, true);
+        }
+      }
+    },
+    [showToast],
+  );
+
+  const scheduleCloudSave = useCallback(
+    (state: SerializedStageState) => {
+      if (!isAdminRef.current || !authUserRef.current || !cloudReadyRef.current) {
+        return;
+      }
+      const nextHash = computeStageHash(state);
+      if (hasCloudDocRef.current && nextHash === lastSyncedHashRef.current) {
+        return;
+      }
+      setSyncStatus('unsaved');
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = window.setTimeout(() => {
+        saveTimerRef.current = 0;
+        void flushCloudSave(state, false);
+      }, 1300);
+    },
+    [flushCloudSave],
+  );
+
+  // Mount 3D engine once
   useEffect(() => {
     const mount = canvasMountRef.current;
     const labels = labelsRef.current;
@@ -80,15 +171,80 @@ export default function App() {
       },
       onToast: showToast,
       onInspect: (item) => setInspected(item),
+      onStateChange: scheduleCloudSave,
     });
+    engine.setReadOnly(!isAdminRef.current);
     engineRef.current = engine;
 
     return () => {
       window.clearTimeout(toastTimerRef.current);
+      window.clearTimeout(saveTimerRef.current);
       engine.dispose();
       engineRef.current = null;
     };
-  }, [showToast]);
+  }, [showToast, scheduleCloudSave]);
+
+  // One-time Firebase connection probe + Auth listener
+  useEffect(() => {
+    void testConnection();
+    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      authUserRef.current = user;
+      setAuthUser(user);
+      if (!user) {
+        isAdminRef.current = false;
+        setIsAdmin(false);
+        engineRef.current?.setReadOnly(true);
+        setAuthLoading(false);
+        return;
+      }
+      const admin = await checkIsAdmin(user);
+      isAdminRef.current = admin;
+      setIsAdmin(admin);
+      engineRef.current?.setReadOnly(!admin);
+      setAuthLoading(false);
+    });
+    return () => unsubAuth();
+  }, []);
+
+  // Real-time public single-document subscription (viewers + admin)
+  useEffect(() => {
+    const unsubStage = subscribeStageState(
+      (payload) => {
+        cloudReadyRef.current = true;
+        hasCloudDocRef.current = true;
+        setHasCloudDoc(true);
+        setSyncErrorMsg(null);
+        setLastSyncMs(payload.updatedAtMs);
+
+        // Skip overwriting active local admin edits while debounce timer is pending
+        if (saveTimerRef.current !== 0) {
+          return;
+        }
+
+        if (payload.hash !== lastSyncedHashRef.current) {
+          lastSyncedHashRef.current = payload.hash;
+          engineRef.current?.applyExternalState(payload.state);
+        }
+        setSyncStatus('synced');
+      },
+      () => {
+        cloudReadyRef.current = true;
+        hasCloudDocRef.current = false;
+        setHasCloudDoc(false);
+        setSyncStatus('unsaved');
+      },
+      (err) => {
+        cloudReadyRef.current = true;
+        setSyncStatus('error');
+        if (isQuotaExceededError(err)) {
+          setSyncErrorMsg('Kuota harian database sementara penuh.');
+        } else {
+          setSyncErrorMsg('Tidak dapat terhubung ke cloud saat ini.');
+        }
+      },
+    );
+    return () => unsubStage();
+  }, []);
 
   // Shortcut H to toggle HUD dock
   useEffect(() => {
@@ -131,6 +287,57 @@ export default function App() {
     setJsonModalOpen(true);
   };
 
+  const handleForceSaveCloud = () => {
+    const engine = engineRef.current;
+    if (!engine) return;
+    window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = 0;
+    engine.saveStateNow(false);
+    void flushCloudSave(engine.getSerializedState(), true);
+  };
+
+  const handleSignInAdmin = async () => {
+    setAuthLoading(true);
+    try {
+      const user = await signInWithGoogle();
+      const admin = await checkIsAdmin(user);
+      authUserRef.current = user;
+      isAdminRef.current = admin;
+      setAuthUser(user);
+      setIsAdmin(admin);
+      engineRef.current?.setReadOnly(!admin);
+      if (admin) {
+        showToast('Login admin berhasil. Editanmu akan tersinkron ke semua perangkat.');
+      } else {
+        showToast('Akun ini hanya memiliki akses lihat saja.', true);
+      }
+    } catch (err) {
+      const code =
+        err && typeof err === 'object' && 'code' in err ? String(err.code) : '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        // user dismissed popup quietly
+      } else if (code === 'auth/popup-blocked') {
+        showToast('Popup login diblokir browser. Izinkan popup untuk login admin.', true);
+      } else {
+        showToast('Gagal login dengan Google. Coba lagi.', true);
+      }
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleSignOutAdmin = async () => {
+    window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = 0;
+    await signOutUser();
+    authUserRef.current = null;
+    isAdminRef.current = false;
+    setAuthUser(null);
+    setIsAdmin(false);
+    engineRef.current?.setReadOnly(true);
+    showToast('Keluar dari mode admin.');
+  };
+
   return (
     <div
       className="relative w-full h-full overflow-hidden bg-[#070a12]"
@@ -138,6 +345,7 @@ export default function App() {
       data-mode={snapshot.mode}
       data-d0={snapshot.d0Layout}
       data-painting={snapshot.paintingId}
+      data-admin={isAdmin ? 'true' : 'false'}
     >
       {/* Dedicated empty Three.js WebGL mount */}
       <div ref={canvasMountRef} className="absolute inset-0 z-0" />
@@ -208,11 +416,12 @@ export default function App() {
       <TopBar
         snapshot={snapshot}
         panelOpen={panelOpen}
+        isAdmin={isAdmin}
         onTogglePanel={() => setPanelOpen((p) => !p)}
         onToggleDrag={() => engineRef.current?.setDragMode(!snapshot.dragMode)}
         onToggleSnap={() => engineRef.current?.setSnapGrid(!snapshot.snapGrid)}
         onUndo={() => engineRef.current?.undo()}
-        onSave={() => engineRef.current?.saveStateNow(true)}
+        onSave={handleForceSaveCloud}
         onSetTruckOption={(opt) => engineRef.current?.setTruckOption(opt)}
         onToggleTruckGate={() =>
           engineRef.current?.setTruckGate(snapshot.truckGate > 0.5 ? 0 : 1)
@@ -223,6 +432,15 @@ export default function App() {
       <SidePanel
         open={panelOpen}
         snapshot={snapshot}
+        isAdmin={isAdmin}
+        authLoading={authLoading}
+        userEmail={authUser?.email ?? null}
+        syncStatus={syncStatus}
+        hasCloudDoc={hasCloudDoc}
+        lastSyncMs={lastSyncMs}
+        syncErrorMsg={syncErrorMsg}
+        onSignIn={handleSignInAdmin}
+        onSignOut={handleSignOutAdmin}
         onClose={() => setPanelOpen(false)}
         onSetD0Layout={(layout) => engineRef.current?.setD0Layout(layout)}
         onSetPainting={(id) => engineRef.current?.setPainting(id)}
@@ -247,7 +465,7 @@ export default function App() {
         onAddCustom={(kind) => engineRef.current?.addCustomObject(kind)}
         onUpdateWallColors={(patch) => engineRef.current?.updateWallColors(patch)}
         onUndo={() => engineRef.current?.undo()}
-        onSave={() => engineRef.current?.saveStateNow(true)}
+        onSave={handleForceSaveCloud}
         onOpenJson={handleOpenJson}
         onOpenReset={() => setResetModalOpen(true)}
       />
@@ -255,6 +473,7 @@ export default function App() {
       {/* Quick Inspector card in Stage mode */}
       <InspectorCard
         item={snapshot.mode === 'stage' ? inspected : null}
+        isAdmin={isAdmin}
         onClose={() => setInspected(null)}
         onOpenEdit={() => {
           setInspected(null);
@@ -287,5 +506,13 @@ export default function App() {
         onConfirm={() => engineRef.current?.resetAllToDefault()}
       />
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <StageApp />
+    </ErrorBoundary>
   );
 }

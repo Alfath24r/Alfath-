@@ -1,0 +1,134 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ===== Global Primitives =====
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isHexColor(val) {
+      return val is string && val.size() == 7 && val.matches('^#[0-9a-fA-F]{6}$');
+    }
+
+    // Admin check: bootstrapped verified owner email OR trusted /admins/{uid} document
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'rizqyzizadialfat@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidWallColors(wc) {
+      return wc is map
+        && wc.keys().hasAll(['wallTop', 'wallBot', 'wood', 'canopy'])
+        && wc.keys().hasOnly(['wallTop', 'wallBot', 'wood', 'canopy'])
+        && isHexColor(wc.wallTop)
+        && isHexColor(wc.wallBot)
+        && isHexColor(wc.wood)
+        && isHexColor(wc.canopy);
+    }
+
+    function isValidStageState(data) {
+      return data is map
+        && data.keys().hasAll([
+          'version',
+          'd0Layout',
+          'paintingId',
+          'wallColors',
+          'overrides',
+          'customObjects',
+          'ownerId',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'version',
+          'd0Layout',
+          'paintingId',
+          'wallColors',
+          'overrides',
+          'customObjects',
+          'ownerId',
+          'updatedAt',
+          'updatedByName'
+        ])
+        && data.version is number
+        && data.version >= 1 && data.version <= 99
+        && data.d0Layout is string && data.d0Layout in ['serong', 'lurus']
+        && data.paintingId is string && data.paintingId in ['pesisir', 'ukiran', 'mantingan']
+        && isValidWallColors(data.wallColors)
+        && data.overrides is map && data.overrides.size() <= 40
+        && data.customObjects is list && data.customObjects.size() <= 30
+        && (data.customObjects.size() == 0 || data.customObjects[0] is map)
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.updatedAt is timestamp && data.updatedAt == request.time
+        && (!('updatedByName' in data) || (data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 80));
+    }
+
+    // ===== /stages/{stageId} =====
+    // Evaluation order: Auth -> Static Validation -> Relational DB read (Denial-of-Wallet guard).
+    // Public read (get) lets viewers see live stage updates without logging in; NO list scraping.
+    match /stages/{stageId} {
+      allow get: if isValidId(stageId);
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidId(stageId)
+        && isValidStageState(incoming())
+        && incoming().ownerId == request.auth.uid
+        && isAdmin();
+
+      allow update: if isSignedIn()
+        && isValidId(stageId)
+        && isValidStageState(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'version',
+          'd0Layout',
+          'paintingId',
+          'wallColors',
+          'overrides',
+          'customObjects',
+          'updatedAt',
+          'updatedByName'
+        ])
+        && isAdmin();
+
+      allow delete: if isSignedIn() && isValidId(stageId) && isAdmin();
+    }
+
+    // ===== /admins/{adminId} =====
+    // Client SDK writes completely forbidden (prevents self-promotion).
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    // Startup connection check document (read-only non-PII probe)
+    match /test/connection {
+      allow get: if true;
+      allow list, create, update, delete: if false;
+    }
+  }
+}

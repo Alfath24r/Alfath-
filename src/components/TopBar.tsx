@@ -17,6 +17,7 @@ import type { StageEngineSnapshot } from '../stage/types';
 interface TopBarProps {
   snapshot: StageEngineSnapshot;
   panelOpen: boolean;
+  isAdmin: boolean;
   onTogglePanel: () => void;
   onToggleDrag: () => void;
   onToggleSnap: () => void;
@@ -29,6 +30,7 @@ interface TopBarProps {
 export function TopBar({
   snapshot,
   panelOpen,
+  isAdmin,
   onTogglePanel,
   onToggleDrag,
   onToggleSnap,
@@ -80,7 +82,7 @@ export function TopBar({
 
       {/* Right actions */}
       <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 shrink-0 flex-wrap justify-end">
-        {isEdit && (
+        {isEdit && isAdmin && (
           <div className="hidden md:flex items-center gap-1 rounded-xl bg-[#0c0f16]/92 border border-white/10 p-1 shadow-lg">
             <button
               type="button"

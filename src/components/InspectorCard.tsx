@@ -3,11 +3,12 @@ import type { EditableItemSnapshot } from '../stage/types';
 
 interface InspectorCardProps {
   item: EditableItemSnapshot | null;
+  isAdmin: boolean;
   onClose: () => void;
   onOpenEdit: () => void;
 }
 
-export function InspectorCard({ item, onClose, onOpenEdit }: InspectorCardProps) {
+export function InspectorCard({ item, isAdmin, onClose, onOpenEdit }: InspectorCardProps) {
   if (!item) return null;
 
   return (
@@ -30,14 +31,20 @@ export function InspectorCard({ item, onClose, onOpenEdit }: InspectorCardProps)
         </button>
       </div>
       <p className="text-[11px] text-stone-300 leading-relaxed">{item.desc}</p>
-      <button
-        type="button"
-        onClick={onOpenEdit}
-        className="w-full min-h-[36px] rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
-      >
-        <PencilRuler className="w-3.5 h-3.5" />
-        <span>Ubah Posisi / Warna</span>
-      </button>
+      {isAdmin ? (
+        <button
+          type="button"
+          onClick={onOpenEdit}
+          className="w-full min-h-[36px] rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer"
+        >
+          <PencilRuler className="w-3.5 h-3.5" />
+          <span>Ubah Posisi / Warna</span>
+        </button>
+      ) : (
+        <p className="text-[10.5px] text-stone-400 border-t border-white/8 pt-2">
+          Mode lihat saja · Perubahan admin tersinkron otomatis.
+        </p>
+      )}
     </div>
   );
 }

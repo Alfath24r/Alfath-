@@ -1,0 +1,88 @@
+{
+  "entities": {
+    "StageState": {
+      "title": "StageState",
+      "description": "Shared live 3D stage layout for NAFS — TBJT Solo. Publicly readable by viewers; writable only by verified admin.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "number",
+          "description": "Schema version integer (currently 6)."
+        },
+        "d0Layout": {
+          "type": "string",
+          "enum": ["serong", "lurus"],
+          "description": "Entrance door D0 orientation."
+        },
+        "paintingId": {
+          "type": "string",
+          "enum": ["pesisir", "ukiran", "mantingan"],
+          "description": "Active Jepara painting preset on wall D3."
+        },
+        "wallColors": {
+          "type": "object",
+          "description": "Global hex colors for wallTop, wallBot, wood, and canopy."
+        },
+        "overrides": {
+          "type": "object",
+          "description": "Per-object layout overrides keyed by stage object ID (bounded to <= 40 keys)."
+        },
+        "customObjects": {
+          "type": "array",
+          "description": "Added custom props (bounded to <= 30 items)."
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Immutable UID of the admin who created the stage document."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp enforced via request.time."
+        },
+        "updatedByName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Non-PII display label of the editor."
+        }
+      },
+      "required": [
+        "version",
+        "d0Layout",
+        "paintingId",
+        "wallColors",
+        "overrides",
+        "customObjects",
+        "ownerId",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Trusted admin allowlist document managed outside client SDKs.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Role label for trusted administrator."
+        }
+      },
+      "required": ["role"]
+    }
+  },
+  "firestore": {
+    "/stages/{stageId}": {
+      "schema": { "$ref": "StageState" },
+      "description": "Publicly readable live stage state document (active ID: nafs-tbjt-solo). Only verified admin can create/update/delete."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "AdminUser" },
+      "description": "Admin role documents. Client writes denied; readable only by owner UID or admin."
+    }
+  }
+}
